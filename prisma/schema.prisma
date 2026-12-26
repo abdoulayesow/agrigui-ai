@@ -1,0 +1,455 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// --- Enums ---
+
+enum UserRole {
+  farmer
+  supplier
+  agent
+  admin
+}
+
+enum OnboardingState {
+  NEW
+  COUNTRY_SET
+  LANGUAGE_SET
+  LOCATION_SET
+  CROPS_SET
+  ACTIVE
+}
+
+enum ConversationState {
+  idle
+  onboarding
+  advisory
+  photo_analysis
+  market_price
+  supplier_lookup
+}
+
+enum CropCategory {
+  cereal
+  legume
+  vegetable
+  fruit
+  cash_crop
+  oilseed
+  tuber
+}
+
+enum StockStatus {
+  IN_STOCK
+  LOW_STOCK
+  OUT_OF_STOCK
+}
+
+enum MessageRole {
+  user
+  assistant
+  system
+}
+
+enum AlertDirection {
+  above
+  below
+}
+
+enum AccessRequestState {
+  WELCOME
+  NAME_ASKED
+  REGION_ASKED
+  CROPS_ASKED
+  ROLE_ASKED
+  PENDING
+  APPROVED
+  DENIED
+}
+
+enum BuyerKind {
+  wholesaler
+  processor
+  exporter
+  cooperative
+  market
+}
+
+// --- Models ---
+
+model Country {
+  id            String         @id // 'SN', 'GN', 'CI'
+  name          String         @unique // "Senegal"
+  nameFr        String // "Sénégal"
+  currency      String // "XOF" or "GNF"
+  phonePrefix   String // "+221"
+  regions       Region[]
+  phoneAccounts PhoneAccount[]
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+}
+
+// A WhatsApp phone line. Holds the account-level identity (phone, country) and
+// points at the profile currently driving the conversation. One account can hold
+// several Profiles (a shared family phone) — see docs/design/profile-shared-phone-split.md.
+model PhoneAccount {
+  id              String    @id @default(cuid())
+  phoneNumber     String    @unique
+  countryId       String    @default("SN")
+  country         Country   @relation(fields: [countryId], references: [id])
+  activeProfileId String?   @unique
+  activeProfile   Profile?  @relation("ActiveProfile", fields: [activeProfileId], references: [id])
+  profiles        Profile[] @relation("AccountProfiles")
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([countryId])
+}
+
+// A person using a PhoneAccount. Carries all per-person state (region, crops,
+// onboarding, conversations, diagnoses, alerts, notification preferences) so
+// family members sharing one phone get separated advice.
+model Profile {
+  id                  String           @id @default(cuid())
+  accountId           String
+  account             PhoneAccount     @relation("AccountProfiles", fields: [accountId], references: [id])
+  activeForAccount    PhoneAccount?    @relation("ActiveProfile")
+  displayName         String?
+  subLocation         String? // optional finer locality (village/landmark) within the region
+  role                UserRole         @default(farmer)
+  language            String           @default("fr")
+  referralCode        String?          @unique // extension agent's shareable code (Story 1.5)
+  tokenVersion        Int              @default(0) // bumped to revoke outstanding dashboard magic-links (Story 8.4)
+  onboardingState     OnboardingState  @default(NEW)
+  regionId            String?
+  region              Region?          @relation(fields: [regionId], references: [id])
+  remindersOptOut     Boolean          @default(false)
+  lastReminderSentAt  DateTime?
+  weatherAlertsOptOut Boolean          @default(false)
+  lastWeatherAlertAt  DateTime?
+  priceAlertsOptOut   Boolean          @default(false)
+  allNotificationsOptOut Boolean       @default(false) // global STOP — mutes every proactive send
+  quietHoursStart     Int? // 0–23 local hour; null → default window (see notification-prefs.ts)
+  quietHoursEnd       Int?
+  userCrops           UserCrop[]
+  conversations       Conversation[]
+  referrals           Referral[]
+  diagnosisEvents     DiagnosisEvent[]
+  priceAlerts         PriceAlert[]
+  agentReferralsGiven   AgentReferral[] @relation("AgentReferralsGiven")
+  agentReferralReceived AgentReferral?  @relation("AgentReferralReceived")
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  @@index([accountId])
+  @@index([regionId])
+}
+
+// Extension-agent → farmer signup attribution (Story 1.5). Distinct from the
+// supplier-scoped Referral model. A farmer is attributed to at most one agent.
+model AgentReferral {
+  id                String   @id @default(cuid())
+  agentProfileId    String
+  agentProfile      Profile  @relation("AgentReferralsGiven", fields: [agentProfileId], references: [id])
+  referredProfileId String   @unique
+  referredProfile   Profile  @relation("AgentReferralReceived", fields: [referredProfileId], references: [id])
+  createdAt         DateTime @default(now())
+
+  @@index([agentProfileId])
+}
+
+model Region {
+  id                String             @id @default(cuid())
+  name              String
+  countryId         String             @default("SN")
+  country           Country            @relation(fields: [countryId], references: [id])
+  regionCrops       RegionCrop[]
+  profiles          Profile[]
+  suppliers         Supplier[]
+  marketPrices      MarketPrice[]
+  priceAlerts       PriceAlert[]
+  marketplaceBuyers MarketplaceBuyer[]
+  diagnosisEvents   DiagnosisEvent[]
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  @@unique([name, countryId])
+  @@index([countryId])
+}
+
+model Crop {
+  id              String           @id @default(cuid())
+  name            String           @unique
+  category        CropCategory
+  regionCrops     RegionCrop[]
+  userCrops       UserCrop[]
+  marketPrices    MarketPrice[]
+  referrals       Referral[]
+  priceAlerts     PriceAlert[]
+  offerings       BuyerOffering[]
+  diagnosisEvents DiagnosisEvent[]
+  buyerContacts   BuyerContact[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+}
+
+model RegionCrop {
+  id        String   @id @default(cuid())
+  regionId  String
+  region    Region   @relation(fields: [regionId], references: [id])
+  cropId    String
+  crop      Crop     @relation(fields: [cropId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@unique([regionId, cropId])
+  @@index([regionId])
+  @@index([cropId])
+}
+
+model UserCrop {
+  id        String   @id @default(cuid())
+  profileId String // owning profile
+  profile   Profile  @relation(fields: [profileId], references: [id])
+  cropId    String
+  crop      Crop     @relation(fields: [cropId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@unique([profileId, cropId])
+  @@index([profileId])
+  @@index([cropId])
+}
+
+model Conversation {
+  id              String            @id @default(cuid())
+  profileId       String // owning profile
+  profile         Profile           @relation(fields: [profileId], references: [id])
+  state           ConversationState @default(idle)
+  contextSummary  String?
+  messages        Message[]
+  diagnosisEvents DiagnosisEvent[]
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@index([profileId, updatedAt])
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+  role           MessageRole
+  content        String
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
+model MarketPrice {
+  id         String   @id @default(cuid())
+  cropId     String
+  crop       Crop     @relation(fields: [cropId], references: [id])
+  regionId   String
+  region     Region   @relation(fields: [regionId], references: [id])
+  pricePerKg Int
+  source     String?
+  recordedAt DateTime
+  createdAt  DateTime @default(now())
+
+  @@index([cropId, regionId, recordedAt])
+}
+
+model Supplier {
+  id              String      @id @default(cuid())
+  name            String
+  phoneNumber     String      @unique
+  regionId        String
+  region          Region      @relation(fields: [regionId], references: [id])
+  products        String[]
+  isActive        Boolean     @default(true)
+  stockStatus     StockStatus @default(IN_STOCK)
+  lastStockUpdate DateTime?
+  partner         Partner?
+  referrals       Referral[]
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([regionId])
+}
+
+model Partner {
+  id         String   @id @default(cuid())
+  supplierId String   @unique
+  supplier   Supplier @relation(fields: [supplierId], references: [id])
+  apiKey     String   @unique // SHA-256 hash of the plaintext API key — never store plaintext
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+model Referral {
+  id         String   @id @default(cuid())
+  profileId  String // owning profile
+  profile    Profile  @relation(fields: [profileId], references: [id])
+  supplierId String
+  supplier   Supplier @relation(fields: [supplierId], references: [id])
+  cropId     String?
+  crop       Crop?    @relation(fields: [cropId], references: [id])
+  createdAt  DateTime @default(now())
+
+  @@index([profileId])
+  @@index([supplierId])
+}
+
+model DiagnosisEvent {
+  id             String       @id @default(cuid())
+  profileId      String // owning profile
+  profile        Profile      @relation(fields: [profileId], references: [id])
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+  regionId       String? // region the diagnosis was for (snapshot of user's region)
+  region         Region?      @relation(fields: [regionId], references: [id])
+  cropId         String? // crop the diagnosis was for, when derivable
+  crop           Crop?        @relation(fields: [cropId], references: [id])
+  diagnosisText  String
+  sourceType     String       @default("text") // "photo" or "text"
+  followUpAt     DateTime
+  followUpSentAt DateTime?
+  feedbackResult String? // "oui", "non", "pas_sur"
+  feedbackText   String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([profileId])
+  @@index([followUpAt])
+  @@index([cropId, regionId, createdAt])
+}
+
+model PriceAlert {
+  id          String         @id @default(cuid())
+  profileId   String // owning profile
+  profile     Profile        @relation(fields: [profileId], references: [id])
+  cropId      String
+  crop        Crop           @relation(fields: [cropId], references: [id])
+  regionId    String
+  region      Region         @relation(fields: [regionId], references: [id])
+  targetPrice Int
+  direction   AlertDirection
+  isActive    Boolean        @default(true)
+  alertSentAt DateTime?
+  createdAt   DateTime       @default(now())
+
+  @@index([profileId])
+  @@index([isActive, cropId, regionId])
+}
+
+model AllowedPhone {
+  id          String   @id @default(cuid())
+  phoneNumber String   @unique
+  note        String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model AccessRequest {
+  id              String             @id @default(cuid())
+  phoneNumber     String
+  displayName     String?
+  name            String?
+  countryId       String?
+  regionName      String?
+  crops           String?
+  role            String?
+  state           AccessRequestState @default(WELCOME)
+  adminNote       String?
+  referredByCode  String? // agent referral code captured from the first inbound message (Story 1.5)
+  linkedProfileId String? // Profile seeded from this request on approval (idempotency/audit)
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  @@index([phoneNumber, state])
+  @@index([state])
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  action      String
+  targetPhone String
+  metadata    Json?
+  createdAt   DateTime @default(now())
+
+  @@index([action])
+  @@index([targetPhone])
+  @@index([createdAt])
+}
+
+model MarketplaceBuyer {
+  id           String          @id @default(cuid())
+  name         String
+  kind         BuyerKind
+  regionId     String
+  region       Region          @relation(fields: [regionId], references: [id])
+  countryCode  String
+  phoneNumber  String          @unique
+  whatsappE164 String // canonical format for wa.me links (no +, no spaces)
+  note         String?
+  volumeMinKg  Int?
+  paymentTerms String?
+  isActive     Boolean         @default(true)
+  offerings    BuyerOffering[]
+  contacts     BuyerContact[]
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  @@index([regionId, isActive])
+  @@index([countryCode])
+}
+
+model BuyerContact {
+  id            String           @id @default(cuid())
+  buyerId       String
+  buyer         MarketplaceBuyer @relation(fields: [buyerId], references: [id], onDelete: Cascade)
+  cropId        String?
+  crop          Crop?            @relation(fields: [cropId], references: [id])
+  userPhoneHash String? // no longer written: clicks are anonymous
+  regionName    String?
+  createdAt     DateTime         @default(now())
+
+  @@index([buyerId])
+  @@index([cropId])
+}
+
+model BuyerOffering {
+  id         String           @id @default(cuid())
+  buyerId    String
+  buyer      MarketplaceBuyer @relation(fields: [buyerId], references: [id], onDelete: Cascade)
+  cropId     String
+  crop       Crop             @relation(fields: [cropId], references: [id])
+  pricePerKg Int
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+
+  @@unique([buyerId, cropId])
+  @@index([cropId])
+}
+
+model FailedMessage {
+  id             String   @id @default(cuid())
+  phoneNumber    String
+  messageContent String
+  errorType      String
+  errorMessage   String
+  attemptCount   Int
+  createdAt      DateTime @default(now())
+
+  @@index([phoneNumber])
+  @@index([createdAt])
+}

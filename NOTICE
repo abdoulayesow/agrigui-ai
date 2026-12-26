@@ -1,0 +1,28 @@
+The MIT licence in LICENSE covers the source code and documentation written
+for this project. It does not cover the third-party material below.
+
+Test photographs in docs/testing/smoke-test/images/ come from Wikimedia
+Commons, were resized to 1280 px, and stay under their original licences:
+
+  01-tomate-alternariose.jpg, 03-tomate-saine.jpg - Dwight Sipler, CC BY 2.0
+    https://creativecommons.org/licenses/by/2.0/
+  07-manioc-feuilles.jpg - Tu7uh, CC BY 3.0
+    https://creativecommons.org/licenses/by/3.0/
+  04-mais-chenille-legionnaire.jpg - Wee Hong, CC BY-SA 4.0
+  05-mais-helminthosporiose.jpg - Chroanch, CC BY-SA 4.0
+  08-pas-une-plante-bidons.jpg - Yemi Kacoutie, CC BY-SA 4.0
+    https://creativecommons.org/licenses/by-sa/4.0/
+  02-tomate-mildiou.jpg - Scot Nelson, CC0
+  06-riz-pyriculariose.jpg - Donald Groth, Louisiana State University
+    AgCenter, Bugwood.org, public domain
+
+Source links are in docs/testing/smoke-test/README.md.
+
+WhatsApp and the WhatsApp logo are trademarks of Meta Platforms, Inc. This
+project is not affiliated with or endorsed by Meta. Other organisation names
+are used for identification only.
+
+Weather data comes from Open-Meteo.com. Check its terms before any
+commercial use.
+
+The Agri'Gui name and logo are not licensed under MIT.

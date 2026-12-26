@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  # Opt the JS actions into the Node.js 24 runtime ahead of the forced cutover,
+  # clearing the Node-20 deprecation annotation.
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - run: npm ci
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      # render.yaml installs devDependencies, but other hosts may not. Prove the
+      # build works without them — a dev-only build dependency (e.g. @types/node
+      # after the SDK stopped pulling it in transitively) otherwise passes CI and
+      # only fails on deploy.
+      - name: Build with a production-only install (stricter than Render)
+        run: |
+          rm -rf node_modules dist
+          npm ci --omit=dev
+          npx prisma generate
+          npm run build
+
+      # NOTE: a "replay all historical migrations on a fresh DB" check is still
+      # intentionally NOT added. The history is not replayable from scratch —
+      # 20260310170000_add_price_alerts_and_reminder_optout re-adds
+      # Supplier.lastStockUpdate (already added by 20260303120000_add_stock_status),
+      # failing with Postgres 42701 on a clean DB. The migrations are immutable
+      # (editing them would break the prod checksum). Instead, the `schema-check`
+      # job below verifies the schema stands up from scratch via a datamodel diff
+      # (no historical replay), which is what a from-scratch gate actually protects.
+
+  # Applied migrations are immutable: their SHA-256 checksum is recorded in prod's
+  # _prisma_migrations, so editing, deleting or renaming one breaks the next
+  # `migrate deploy`. A PR may only ADD migration files.
+  migrations-immutable:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fail if an existing migration was modified, deleted or renamed
+        run: |
+          changed=$(git diff --name-only --diff-filter=MDR "origin/${{ github.base_ref }}...HEAD" -- prisma/migrations)
+          if [ -n "$changed" ]; then
+            echo "::error::Existing migrations must not change — create a new migration instead:"
+            echo "$changed"
+            exit 1
+          fi
+
+  # Verifies the Prisma schema can be created from empty AND matches the datamodel,
+  # WITHOUT replaying the (non-replayable) historical migrations. This is the
+  # from-scratch gate the duplicate-column defect blocked for true replay.
+  schema-check:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: shadow
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shadow
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - run: npm ci
+
+      # 1. Render the current datamodel as a single from-empty script (this alone
+      #    proves the schema has no internal duplicate-object defect).
+      - name: Generate from-empty schema script
+        run: npx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.prisma --script > /tmp/baseline.sql
+
+      # 2. Apply it to a clean Postgres — fails if the generated SQL can't stand up.
+      - name: Apply schema to a fresh database
+        run: npx prisma db execute --file /tmp/baseline.sql --url "$DATABASE_URL"
+
+      # 3. Assert the fresh database matches the datamodel exactly (exit code 2 = drift).
+      - name: Assert fresh database matches the datamodel
+        run: npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code

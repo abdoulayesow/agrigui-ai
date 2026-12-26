@@ -1,0 +1,27 @@
+node_modules/
+dist/
+.env
+.env.local
+.env.production
+.env.*.local
+.env.prod
+*.db
+*.db-journal
+coverage/
+.claude/settings.local.json
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.tsbuildinfo
+
+# Agent worktrees (transient)
+.claude/worktrees/
+
+# Stray debug screenshots (root)
+/whatsapp-*.png
+/admin-dashboard-*.png
+
+# Playwright MCP browser artifacts (screenshots, console logs)
+.playwright-mcp/
